@@ -113,6 +113,156 @@ jobs:
           f.write_text(t.replace(old, "        setContent {\n            UpdateDialog()\n            val refreshRateMode"))
           PY
 
+      - name: Count first installs (Supabase)
+        working-directory: app
+        env:
+          SUPABASE_URL: https://txvmngtfcwyrijddolqq.supabase.co
+          SUPABASE_KEY: sb_publishable_fmbxRXiGcFL7oFx39ddadg_tt-2jp1o
+        run: |
+          set -e
+          test -n "$SUPABASE_URL" || { echo "Add the SUPABASE_URL secret first"; exit 1; }
+          test -n "$SUPABASE_KEY" || { echo "Add the SUPABASE_KEY secret first"; exit 1; }
+          case "$SUPABASE_KEY" in sb_secret_*) echo "Use the publishable key, not the secret key"; exit 1;; esac
+          cat > androidApp/src/main/kotlin/com/metrolist/android/InstallCounter.kt <<'KT'
+          package com.metrolist.android
+
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.ui.platform.LocalContext
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.withContext
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.UUID
+
+          @Composable
+          fun InstallCounter() {
+              val context = LocalContext.current
+              LaunchedEffect(Unit) {
+                  withContext(Dispatchers.IO) {
+                      runCatching {
+                          val prefs = context.getSharedPreferences("install_counter", 0)
+                          if (!prefs.getBoolean("sent", false)) {
+                              val id = prefs.getString("id", null)
+                                  ?: UUID.randomUUID().toString().also { prefs.edit().putString("id", it).apply() }
+                              val c = URL("__URL__/rest/v1/installs").openConnection() as HttpURLConnection
+                              c.requestMethod = "POST"
+                              c.connectTimeout = 8000
+                              c.readTimeout = 8000
+                              c.doOutput = true
+                              c.setRequestProperty("apikey", "__KEY__")
+                              c.setRequestProperty("Content-Type", "application/json")
+                              c.setRequestProperty("Prefer", "return=minimal")
+                              c.outputStream.use { it.write(JSONObject().put("id", id).toString().toByteArray()) }
+                              val code = c.responseCode
+                              if (code in 200..299 || code == 409) prefs.edit().putBoolean("sent", true).apply()
+                          }
+                      }
+                  }
+              }
+          }
+          KT
+          python3 - <<'PY'
+          import os, pathlib
+          k = pathlib.Path("androidApp/src/main/kotlin/com/metrolist/android")
+          url = os.environ["SUPABASE_URL"].strip().rstrip("/").removesuffix("/rest/v1")
+          f = k / "InstallCounter.kt"
+          f.write_text(f.read_text().replace("__URL__", url).replace("__KEY__", os.environ["SUPABASE_KEY"].strip()))
+          m = k / "MainActivity.kt"
+          t = m.read_text()
+          old = "            UpdateDialog()\n"
+          assert t.count(old) == 1, "main screen not found"
+          m.write_text(t.replace(old, old + "            InstallCounter()\n"))
+          PY- name: Liquid heart on the like button
+        working-directory: app
+        run: |
+          set -e
+          c=shared/src/commonMain/kotlin/com/metrolist/shared/ui/components
+          cat > $c/LiquidHeart.kt <<'KT'
+          package com.metrolist.shared.ui.components
+
+          import androidx.compose.animation.core.animateFloatAsState
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.material3.Icon
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.drawWithContent
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.drawscope.clipPath
+          import androidx.compose.ui.graphics.graphicsLayer
+          import androidx.compose.ui.graphics.vector.ImageVector
+          import kotlin.math.PI
+          import kotlin.math.sin
+
+          @Composable
+          internal fun LiquidHeart(
+              liked: Boolean,
+              filled: ImageVector,
+              outline: ImageVector,
+              contentDescription: String?,
+              modifier: Modifier = Modifier,
+          ) {
+              val level by animateFloatAsState(if (liked) 1f else 0f, tween(700))
+              Box(
+                  modifier.graphicsLayer {
+                      val pop = 1f + 0.18f * sin(level * PI).toFloat()
+                      scaleX = pop
+                      scaleY = pop
+                  },
+              ) {
+                  Icon(outline, contentDescription = contentDescription, modifier = Modifier.fillMaxSize())
+                  Icon(
+                      filled,
+                      contentDescription = null,
+                      modifier =
+                          Modifier.fillMaxSize().drawWithContent {
+                              if (level >= 0.999f) {
+                                  drawContent()
+                              } else if (level > 0.001f) {
+                                  val top = size.height * (1f - level)
+                                  val wave = size.height * 0.12f * sin(level * PI).toFloat()
+                                  val path = Path()
+                                  path.moveTo(0f, size.height)
+                                  for (i in 0..16) {
+                                      val x = size.width * i / 16f
+                                      val y = top + wave * sin(i / 16.0 * 2 * PI + level * 4 * PI).toFloat()
+                                      path.lineTo(x, y)
+                                  }
+                                  path.lineTo(size.width, size.height)
+                                  path.close()
+                                  clipPath(path) { this@drawWithContent.drawContent() }
+                              }
+                          },
+                  )
+              }
+          }
+          KT
+          python3 - <<'PY'
+          import pathlib, re
+          c = pathlib.Path("shared/src/commonMain/kotlin/com/metrolist/shared/ui/components")
+          def edit(name, pattern, new):
+              f = c / name
+              t, n = re.subn(pattern, new, f.read_text(), count=1)
+              assert n == 1, f"not found in {name}: {pattern}"
+              f.write_text(t)
+          m = "MiniPlayerActions.kt"
+          edit(m, r"(contentColor = if \(isLiked\) MaterialTheme\.colorScheme\.error else contentColor,)", r"\1\n                liked = isLiked,")
+          edit(m, r"(    contentColor: Color,\n)(\) \{\n    OutlinedIconButton)", r"\1    liked: Boolean? = null,\n\2")
+          edit(m, r"Icon\(icon, contentDescription = label, modifier = Modifier\.size\(20\.dp\)\)",
+               "if (liked != null) {\n"
+               "            LiquidHeart(liked, MetrolistIcons.Filled.Favorite, MetrolistIcons.Outlined.FavoriteBorder, label, Modifier.size(20.dp))\n"
+               "        } else {\n"
+               "            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))\n"
+               "        }")
+          edit("PlayerControls.kt",
+               r"Icon\(\s*if \(isLiked\) MetrolistIcons\.Default\.Favorite else MetrolistIcons\.Outlined\.FavoriteBorder,\s*contentDescription = null,\s*modifier = Modifier\.size\(iconSize\),\s*\)",
+               "LiquidHeart(isLiked, MetrolistIcons.Default.Favorite, MetrolistIcons.Outlined.FavoriteBorder, null, Modifier.size(iconSize))")
+          PY
+
       - name: Load signing key
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
@@ -154,4 +304,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$GITHUB_RUN_NUMBER" FreeMusic.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Free Music build $GITHUB_RUN_NUMBER" --notes "Modified version of Metrolist (GPL-3.0) by MetrolistGroup: https://github.com/MetrolistGroup/Metrolist/tree/v14.2.1 . Changes: .github/workflows/build-apk.yml in this repository."
+          gh release create "v$GITHUB_RUN_NUMBER" FreeMusic.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title "Free Music build $GITHUB_RUN_NUMBER" --notes "Modified version of Metrolist (GPL-3.0) by MetrolistGroup: https://github.com/MetrolistGroup/Metrolist/tree/v14.2.1 . Changes: .github/workflows/build-apk.yml in this repository. The app sends a random ID once, to count installs."
